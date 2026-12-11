@@ -1,6 +1,6 @@
 # Carbon-Aware Compute Advisor
 
-> Route compute workloads to cleaner grid zones using live carbon-intensity data, policy thresholds, and human approval when needed.
+> Evaluate where to run a compute workload using grid carbon intensity, a policy threshold, and human approval.
 
 **Live app →** [carbon-aware-advisor.vercel.app](https://carbon-aware-advisor.vercel.app)
 
@@ -8,9 +8,9 @@
 
 ### What This Project Does
 
-- Pulls live grid intensity data from [Electricity Maps](https://www.electricitymaps.com/) for Nordic zones.
+- Evaluates clearly labeled synthetic scenarios and can use live Nordic grid intensity from [Electricity Maps](https://www.electricitymaps.com/) when enabled.
 - Evaluates whether to run locally, route to a cleaner zone, or require manager approval.
-- Keeps an auditable trail: policy result, timeline, and CSV export.
+- Simulates the workload decision and records policy, estimated emissions, approvals, and a CSV audit.
 
 ### Why It Matters
 
@@ -25,26 +25,27 @@ Teams can reduce Scope 2 emissions from compute jobs without losing governance c
 
 ### Stack
 
-- **Frontend:** Next.js 14 · TypeScript · Tailwind · Auth.js (Google / GitHub sign-in)
+- **Frontend:** Next.js · TypeScript · Tailwind · Auth.js (Google / GitHub sign-in)
 - **Backend:** FastAPI · LangGraph · Python
 - **Data:** Electricity Maps API · PostgreSQL (prod) · SQLite (local fallback)
-- **Deploy:** Vercel (frontend) · Azure App Service + PostgreSQL (backend)
+- **Deploy:** Vercel (Next.js and FastAPI) · Supabase Postgres. See [deployment setup](deploy/vercel_supabase.md).
 
 ### Quick Local Run
 
 ```bash
-# backend
-cd carbon_advisor
-python3 -m venv .venv && source .venv/bin/activate
+# Run from this repository's root. Copy .env.example to .env first.
+python3 -m venv .venv
+source .venv/bin/activate
 pip install -r requirements.txt
 uvicorn backend.app.main:app --reload --port 8000
 
-# frontend (new terminal)
-cd carbon_advisor/frontend
-npm install && npm run dev
+# In a new terminal, copy frontend/.env.example to frontend/.env.local.
+cd frontend
+npm ci
+npm run dev
 ```
 
-Open `http://localhost:3000`.
+Use the same nonempty `ADVISOR_API_SECRET` in both local env files. Configure a Google or GitHub OAuth app with a localhost callback and open `http://localhost:3000`. Keep `DATABASE_URL` empty to use SQLite.
 
 ### Demo Scenarios
 

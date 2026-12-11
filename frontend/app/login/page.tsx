@@ -43,16 +43,16 @@ function FileIcon() {
 }
 
 export default function LoginPage() {
-  const { status } = useSession();
+  const { data: session, status } = useSession();
   const router = useRouter();
   const { resolvedTheme, toggleTheme } = useThemePreference();
   const [providers, setProviders] = useState<ProviderMap | null>(null);
 
   useEffect(() => {
-    if (status === "authenticated") {
+    if (session?.user?.id) {
       router.replace("/");
     }
-  }, [status, router]);
+  }, [session?.user?.id, router]);
 
   useEffect(() => {
     let isMounted = true;
@@ -137,7 +137,7 @@ export default function LoginPage() {
             <div className="grid grid-cols-3 gap-3 pt-2">
               <div className="rounded-xl border border-zinc-800 bg-zinc-900 p-4 text-center">
                 <BoltIcon />
-                <p className="text-xs leading-tight text-zinc-400">Real-Time Grid Signals</p>
+                <p className="text-xs leading-tight text-zinc-400">Grid Signals</p>
               </div>
               <div className="rounded-xl border border-zinc-800 bg-zinc-900 p-4 text-center">
                 <UserIcon />
@@ -152,7 +152,7 @@ export default function LoginPage() {
             <div className="space-y-2 text-center">
               <p className="text-sm text-zinc-500">Sense grid → Apply policy → Route or escalate → Audit trail</p>
               <p className="text-xs text-zinc-600">
-                Powered by live carbon-intensity data from{" "}
+                Live grid data available through{" "}
                 <a
                   href="https://www.electricitymaps.com/"
                   target="_blank"

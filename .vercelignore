@@ -1,0 +1,11 @@
+.env
+.env.*
+frontend/.env.local
+frontend/.env.*.local
+.venv
+**/__pycache__
+.pytest_cache
+**/*.db
+**/*.db-wal
+**/*.db-shm
+tmp

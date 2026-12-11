@@ -7,9 +7,9 @@ DecisionStatus = Literal["processing", "awaiting_approval", "completed", "postpo
 
 
 class StartDecisionRequest(BaseModel):
-    estimated_kwh: float = Field(..., gt=0)
+    estimated_kwh: float = Field(..., gt=0, allow_inf_nan=False)
     threshold: int | None = Field(default=None, ge=1)
-    zone: str | None = None
+    zone: str | None = Field(default=None, max_length=32)
     demo_scenario: Literal["clean_local", "routeable_dirty", "non_routeable_dirty"] | None = None
 
 

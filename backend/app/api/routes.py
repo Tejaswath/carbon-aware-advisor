@@ -1,4 +1,8 @@
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
+import re
+from secrets import compare_digest
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from fastapi.responses import Response
 
 from backend.app.models.schemas import (
@@ -19,6 +23,22 @@ from src.sensor import get_sensor_health_snapshot
 router = APIRouter(prefix="/api/v1", tags=["decisions"])
 
 
+def require_owner(
+    authorization: Annotated[str | None, Header()] = None,
+    x_advisor_owner: Annotated[str | None, Header()] = None,
+) -> str:
+    secret = settings.advisor_api_secret
+    expected = f"Bearer {secret}".encode()
+    if not secret or not compare_digest((authorization or "").encode(), expected):
+        raise HTTPException(status_code=401, detail="Authentication required.")
+    if not x_advisor_owner or not re.fullmatch(r"(?:google|github):[A-Za-z0-9._-]{1,100}", x_advisor_owner):
+        raise HTTPException(status_code=401, detail="A valid signed-in account is required.")
+    return x_advisor_owner
+
+
+DecisionOwner = Annotated[str, Depends(require_owner)]
+
+
 def get_workflow_service(request: Request) -> WorkflowService:
     service = getattr(request.app.state, "workflow_service", None)
     if service is None:
@@ -29,26 +49,36 @@ def get_workflow_service(request: Request) -> WorkflowService:
 @router.post("/decisions/start", response_model=DecisionResponse)
 async def start_decision(
     payload: StartDecisionRequest,
-    background_tasks: BackgroundTasks,
+    owner_id: DecisionOwner,
     service: WorkflowService = Depends(get_workflow_service),
 ) -> DecisionResponse:
-    decision_id = service.create_decision_id()
     selected_zone = (payload.zone or settings.grid_zone).strip() or settings.grid_zone
-    background_tasks.add_task(
-        service.start_decision,
+    if selected_zone not in {settings.grid_zone, *settings.routing_candidate_zones}:
+        raise HTTPException(status_code=422, detail="Select a supported grid zone.")
+    if not payload.demo_scenario and not settings.enable_live_grid_data:
+        raise HTTPException(status_code=503, detail="Live grid data is disabled. Choose a demo scenario.")
+
+    decision_id = service.create_decision_id()
+    await service.start_decision(
         decision_id,
         payload.estimated_kwh,
         payload.threshold,
         selected_zone,
         payload.demo_scenario,
+        owner_id=owner_id,
     )
-    return service.processing_response(decision_id, primary_zone=selected_zone)
+    try:
+        return await service.get_decision(decision_id, owner_id=owner_id)
+    except DecisionNotFoundError as exc:
+        raise HTTPException(status_code=503, detail="The decision could not be saved. Please try again.") from exc
 
 
 @router.get("/decisions/{decision_id}", response_model=DecisionResponse)
-async def get_decision(decision_id: str, service: WorkflowService = Depends(get_workflow_service)) -> DecisionResponse:
+async def get_decision(
+    decision_id: str, owner_id: DecisionOwner, service: WorkflowService = Depends(get_workflow_service)
+) -> DecisionResponse:
     try:
-        return await service.get_decision(decision_id)
+        return await service.get_decision(decision_id, owner_id=owner_id)
     except DecisionNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
@@ -57,6 +87,7 @@ async def get_decision(decision_id: str, service: WorkflowService = Depends(get_
 async def run_local_decision(
     decision_id: str,
     payload: ManagerActionRequest,
+    owner_id: DecisionOwner,
     service: WorkflowService = Depends(get_workflow_service),
 ) -> DecisionResponse:
     try:
@@ -64,6 +95,7 @@ async def run_local_decision(
             decision_id,
             manager_id=payload.manager_id,
             override_reason=payload.override_reason,
+            owner_id=owner_id,
         )
     except DecisionNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -75,6 +107,7 @@ async def run_local_decision(
 async def route_decision(
     decision_id: str,
     payload: ManagerActionRequest,
+    owner_id: DecisionOwner,
     service: WorkflowService = Depends(get_workflow_service),
 ) -> DecisionResponse:
     try:
@@ -82,6 +115,7 @@ async def route_decision(
             decision_id,
             manager_id=payload.manager_id,
             override_reason=payload.override_reason,
+            owner_id=owner_id,
         )
     except DecisionNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -93,6 +127,7 @@ async def route_decision(
 async def postpone_decision(
     decision_id: str,
     payload: ManagerActionRequest,
+    owner_id: DecisionOwner,
     service: WorkflowService = Depends(get_workflow_service),
 ) -> DecisionResponse:
     try:
@@ -100,6 +135,7 @@ async def postpone_decision(
             decision_id,
             manager_id=payload.manager_id,
             override_reason=payload.override_reason,
+            owner_id=owner_id,
         )
     except DecisionNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -108,16 +144,21 @@ async def postpone_decision(
 
 
 @router.get("/decisions/{decision_id}/audit.csv")
-async def decision_audit_csv(decision_id: str, service: WorkflowService = Depends(get_workflow_service)) -> Response:
+async def decision_audit_csv(
+    decision_id: str, owner_id: DecisionOwner, service: WorkflowService = Depends(get_workflow_service)
+) -> Response:
     try:
-        csv_data = await service.get_audit_csv(decision_id)
+        csv_data = await service.get_audit_csv(decision_id, owner_id=owner_id)
     except DecisionNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
     return Response(
         content=csv_data,
         media_type="text/csv; charset=utf-8",
-        headers={"Content-Disposition": f'attachment; filename="{decision_id}_audit.csv"'},
+        headers={
+            "Content-Disposition": f'attachment; filename="{decision_id}_audit.csv"',
+            "Cache-Control": "private, no-store",
+        },
     )
 
 

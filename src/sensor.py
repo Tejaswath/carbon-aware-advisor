@@ -24,11 +24,8 @@ def clear_cache() -> None:
     _LAST_SENSOR_SUCCESS_AT = None
 
 
-def _mark_sensor_success(timestamp: Optional[str] = None) -> None:
+def _mark_sensor_success() -> None:
     global _LAST_SENSOR_SUCCESS_AT
-    if timestamp:
-        _LAST_SENSOR_SUCCESS_AT = timestamp
-        return
     _LAST_SENSOR_SUCCESS_AT = datetime.now(timezone.utc).isoformat()
 
 
@@ -152,7 +149,6 @@ def get_carbon_intensity_latest(
     if error:
         return {"ok": False, "zone": zone, "intensity": None, "timestamp": None, "error": error}
 
-    _mark_sensor_success(payload.get("datetime") if isinstance(payload, dict) else None)
     intensity = payload.get("carbonIntensity")
     timestamp = payload.get("datetime")
     if intensity is None:
@@ -172,6 +168,7 @@ def get_carbon_intensity_latest(
         "error": None,
     }
     _cache_set(key, result)
+    _mark_sensor_success()
     return result
 
 
@@ -359,10 +356,6 @@ def get_carbon_intensity_forecast(
     if error:
         return {"ok": False, "zone": zone, "points": [], "best_point": None, "error": error}
 
-    if isinstance(payload, dict):
-        _mark_sensor_success(payload.get("datetime"))
-    else:
-        _mark_sensor_success()
     raw_points = _extract_forecast_points(payload)
     now_utc = datetime.now(timezone.utc)
     window_end = now_utc + timedelta(hours=hours)
@@ -389,4 +382,5 @@ def get_carbon_intensity_forecast(
         "error": None,
     }
     _cache_set(key, result)
+    _mark_sensor_success()
     return result

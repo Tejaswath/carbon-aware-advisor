@@ -1,6 +1,6 @@
 import { DecisionResponse, ManagerActionRequest, StartDecisionRequest } from "@/lib/types";
 
-const BASE = process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://localhost:8000/api/v1";
+const BASE = "/api/advisor";
 
 async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   const response = await fetch(`${BASE}${path}`, {
@@ -15,7 +15,10 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
     let detail = `HTTP ${response.status}`;
     try {
       const json = await response.json();
-      detail = json.detail || detail;
+      if (typeof json.detail === "string") detail = json.detail;
+      else if (Array.isArray(json.detail)) {
+        detail = json.detail.map((item: { msg?: string }) => item.msg).filter(Boolean).join("; ") || detail;
+      }
     } catch {
       // no-op
     }
@@ -31,7 +34,8 @@ export const api = {
       method: "POST",
       body: JSON.stringify(payload)
     }),
-  getDecision: (decisionId: string) => request<DecisionResponse>(`/decisions/${decisionId}`),
+  getDecision: (decisionId: string, signal?: AbortSignal) =>
+    request<DecisionResponse>(`/decisions/${decisionId}`, { signal }),
   runLocalDecision: (decisionId: string, payload: ManagerActionRequest) =>
     request<DecisionResponse>(`/decisions/${decisionId}/run-local`, { method: "POST", body: JSON.stringify(payload) }),
   routeDecision: (decisionId: string, payload: ManagerActionRequest) =>

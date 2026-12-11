@@ -1,0 +1,9 @@
+{
+  "framework": "fastapi",
+  "regions": ["fra1"],
+  "functions": {
+    "app.py": {
+      "maxDuration": 90
+    }
+  }
+}

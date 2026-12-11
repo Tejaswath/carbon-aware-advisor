@@ -4,8 +4,10 @@ import asyncio
 import csv
 import io
 import uuid
+from contextlib import asynccontextmanager
 from typing import Any
 
+from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from langgraph.types import Command
 
 from backend.app.models.schemas import DecisionResponse
@@ -30,6 +32,8 @@ class WorkflowService:
     def __init__(self, checkpointer: Any):
         self._graph = build_graph(checkpointer=checkpointer)
         self._lock = asyncio.Lock()
+        self._manager_lock = asyncio.Lock()
+        self._postgres_pool = checkpointer.conn if isinstance(checkpointer, AsyncPostgresSaver) else None
         self._known_decisions: set[str] = set()
         self._in_progress: set[str] = set()
         self._errors: dict[str, str] = {}
@@ -44,6 +48,8 @@ class WorkflowService:
         threshold: int | None,
         zone: str | None,
         demo_scenario: str | None = None,
+        *,
+        owner_id: str | None = None,
     ) -> None:
         selected_threshold = threshold if threshold is not None else settings.carbon_threshold
         selected_zone = (zone or settings.grid_zone).strip() or settings.grid_zone
@@ -52,6 +58,7 @@ class WorkflowService:
             threshold=selected_threshold,
             estimated_kwh=estimated_kwh,
             demo_scenario=demo_scenario,
+            owner_id=owner_id,
         )
 
         self._known_decisions.add(decision_id)
@@ -59,36 +66,30 @@ class WorkflowService:
         await self._run_to_boundary(decision_id, initial_state)
 
     async def run_local_decision(
-        self, decision_id: str, manager_id: str, override_reason: str | None = None
+        self, decision_id: str, manager_id: str, override_reason: str | None = None,
+        *, owner_id: str | None = None,
     ) -> DecisionResponse:
-        return await self._resume_manager_decision(decision_id, "run_local", manager_id, override_reason)
+        return await self._resume_manager_decision(decision_id, "run_local", manager_id, override_reason, owner_id)
 
     async def route_decision(
-        self, decision_id: str, manager_id: str, override_reason: str | None = None
+        self, decision_id: str, manager_id: str, override_reason: str | None = None,
+        *, owner_id: str | None = None,
     ) -> DecisionResponse:
-        return await self._resume_manager_decision(decision_id, "route", manager_id, override_reason)
+        return await self._resume_manager_decision(decision_id, "route", manager_id, override_reason, owner_id)
 
     async def postpone_decision(
-        self, decision_id: str, manager_id: str, override_reason: str | None = None
+        self, decision_id: str, manager_id: str, override_reason: str | None = None,
+        *, owner_id: str | None = None,
     ) -> DecisionResponse:
-        return await self._resume_manager_decision(decision_id, "postpone", manager_id, override_reason)
+        return await self._resume_manager_decision(decision_id, "postpone", manager_id, override_reason, owner_id)
 
-    def processing_response(self, decision_id: str, primary_zone: str) -> DecisionResponse:
-        return DecisionResponse(
-            decision_id=decision_id,
-            status="processing",
-            primary_zone=primary_zone,
-            accounting_method="location-based",
-            forecast_recommendation=None,
-            forecast_available=False,
-        )
-
-    async def get_decision(self, decision_id: str) -> DecisionResponse:
-        snapshot = await self._snapshot(decision_id)
+    async def get_decision(self, decision_id: str, *, owner_id: str | None = None) -> DecisionResponse:
+        snapshot = await self._snapshot(decision_id, owner_id)
         values = dict(getattr(snapshot, "values", {}) or {})
 
         is_empty = not values and not getattr(snapshot, "tasks", ()) and not getattr(snapshot, "next", ())
-        has_error = decision_id in self._errors
+        failed_task = any(getattr(task, "error", None) for task in getattr(snapshot, "tasks", ()))
+        has_error = decision_id in self._errors or failed_task
         is_known = decision_id in self._known_decisions
         is_running = decision_id in self._in_progress
 
@@ -111,6 +112,8 @@ class WorkflowService:
 
         state_errors = values.get("errors") or []
         error_message = self._errors.get(decision_id)
+        if not error_message and failed_task:
+            error_message = "The decision failed to finish. Start a new decision to retry."
         if not error_message and state_errors:
             error_message = "; ".join(str(item) for item in state_errors if item)
 
@@ -144,9 +147,9 @@ class WorkflowService:
             error=error_message,
         )
 
-    async def get_audit_csv(self, decision_id: str) -> str:
-        decision = await self.get_decision(decision_id)
-        values = dict(getattr(await self._snapshot(decision_id), "values", {}) or {})
+    async def get_audit_csv(self, decision_id: str, *, owner_id: str | None = None) -> str:
+        decision = await self.get_decision(decision_id, owner_id=owner_id)
+        values = dict(getattr(await self._snapshot(decision_id, owner_id), "values", {}) or {})
 
         columns = [
             "decision_id",
@@ -162,6 +165,7 @@ class WorkflowService:
             "estimated_kgco2_routed",
             "estimated_kgco2_saved_by_routing",
             "accounting_method",
+            "data_source",
             "policy_action",
             "policy_reason",
             "manager_decision",
@@ -188,6 +192,7 @@ class WorkflowService:
             "estimated_kgco2_routed": decision.estimated_kgco2_routed,
             "estimated_kgco2_saved_by_routing": decision.estimated_kgco2_saved_by_routing,
             "accounting_method": decision.accounting_method,
+            "data_source": "synthetic" if values.get("demo_scenario") else "electricity_maps",
             "policy_action": decision.policy_action,
             "policy_reason": decision.policy_reason,
             "manager_decision": values.get("manager_decision"),
@@ -203,7 +208,11 @@ class WorkflowService:
         buffer = io.StringIO()
         writer = csv.DictWriter(buffer, fieldnames=columns)
         writer.writeheader()
-        writer.writerow(row)
+        # Spreadsheet applications can interpret user-entered text as formulas.
+        writer.writerow({
+            key: f"'{value}" if isinstance(value, str) and value.lstrip().startswith(("=", "+", "-", "@")) else value
+            for key, value in row.items()
+        })
         return buffer.getvalue()
 
     async def _run_to_boundary(self, decision_id: str, payload: Any) -> None:
@@ -214,23 +223,25 @@ class WorkflowService:
         try:
             async with self._lock:
                 await asyncio.to_thread(self._run_stream_sync, payload, config)
-        except Exception as exc:
-            self._errors[decision_id] = str(exc)
+        except Exception:
+            self._errors[decision_id] = "The decision failed to finish. Try a demo scenario or start a new decision."
         finally:
             self._in_progress.discard(decision_id)
 
-    async def _snapshot(self, decision_id: str) -> Any:
+    async def _snapshot(self, decision_id: str, owner_id: str | None = None) -> Any:
         config = {"configurable": {"thread_id": decision_id}}
         async with self._lock:
-            return await asyncio.to_thread(self._graph.get_state, config)
+            snapshot = await asyncio.to_thread(self._graph.get_state, config)
+        if owner_id is not None and (getattr(snapshot, "values", None) or {}).get("owner_id") != owner_id:
+            raise DecisionNotFoundError(f"Decision '{decision_id}' was not found.")
+        return snapshot
 
     def _run_stream_sync(self, payload: Any, config: dict[str, Any]) -> None:
         for _ in self._graph.stream(payload, config):
             pass
 
-    async def _assert_pending_option(self, decision_id: str, option: str) -> None:
-        await self._assert_exists(decision_id)
-        snapshot = await self._snapshot(decision_id)
+    @staticmethod
+    def _assert_pending_option(snapshot: Any, option: str) -> None:
         question = extract_interrupt_question(snapshot)
         options = extract_interrupt_options(snapshot)
         if not question:
@@ -240,45 +251,65 @@ class WorkflowService:
                 f"Action '{option}' is not available for this decision. Allowed actions: {options}."
             )
 
+    @asynccontextmanager
+    async def _lock_manager_decision(self, decision_id: str):
+        async with self._manager_lock:
+            if self._postgres_pool is None:
+                yield
+                return
+
+            async with self._postgres_pool.connection() as conn, conn.transaction():
+                result = await conn.execute(
+                    "SELECT pg_try_advisory_xact_lock(hashtextextended(%s, 0)) AS acquired",
+                    (decision_id,),
+                )
+                if not (await result.fetchone())["acquired"]:
+                    raise InvalidDecisionTransitionError("Another action is already processing this decision.")
+                yield
+
     async def _resume_manager_decision(
         self,
         decision_id: str,
         action: str,
         manager_id: str,
         override_reason: str | None = None,
+        owner_id: str | None = None,
     ) -> DecisionResponse:
-        await self._assert_pending_option(decision_id, action)
         clean_manager_id = self._clean_text(manager_id)
         if not clean_manager_id:
             raise InvalidDecisionTransitionError("manager_id is required for manager actions.")
 
-        snapshot = await self._snapshot(decision_id)
-        values = dict(getattr(snapshot, "values", {}) or {})
-        recommended_action = self._recommended_action(values)
         clean_override_reason = self._clean_text(override_reason)
+        async with self._lock_manager_decision(decision_id):
+            snapshot = await self._snapshot(decision_id, owner_id)
+            values = dict(getattr(snapshot, "values", {}) or {})
+            if not values and decision_id not in self._known_decisions:
+                raise DecisionNotFoundError(f"Decision '{decision_id}' was not found.")
+            if (
+                values.get("job_status") in {"completed", "postponed"}
+                and values.get("manager_decision") == action
+                and values.get("manager_id") == clean_manager_id
+                and values.get("override_reason") == clean_override_reason
+            ):
+                return await self.get_decision(decision_id, owner_id=owner_id)
+            self._assert_pending_option(snapshot, action)
+            recommended_action = self._recommended_action(values)
+            if recommended_action and action != recommended_action and not clean_override_reason:
+                raise InvalidDecisionTransitionError(
+                    "override_reason is required when manager action overrides policy recommendation."
+                )
 
-        if recommended_action and action != recommended_action and not clean_override_reason:
-            raise InvalidDecisionTransitionError(
-                "override_reason is required when manager action overrides policy recommendation."
+            await self._run_to_boundary(
+                decision_id,
+                Command(
+                    resume={
+                        "decision": action,
+                        "manager_id": clean_manager_id,
+                        "override_reason": clean_override_reason,
+                    }
+                ),
             )
-
-        await self._run_to_boundary(
-            decision_id,
-            Command(
-                resume={
-                    "decision": action,
-                    "manager_id": clean_manager_id,
-                    "override_reason": clean_override_reason,
-                }
-            ),
-        )
-        return await self.get_decision(decision_id)
-
-    async def _assert_exists(self, decision_id: str) -> None:
-        try:
-            await self.get_decision(decision_id)
-        except DecisionNotFoundError as exc:
-            raise DecisionNotFoundError(str(exc)) from exc
+            return await self.get_decision(decision_id, owner_id=owner_id)
 
     @staticmethod
     def _candidate_list(points: list[dict[str, Any]]) -> list[dict[str, Any]]:

@@ -51,7 +51,6 @@ export type DecisionResponse = {
 };
 
 export type ManagerActionRequest = {
-  manager_id: string;
   override_reason?: string;
 };
 

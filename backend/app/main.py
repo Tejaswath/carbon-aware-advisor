@@ -56,6 +56,7 @@ async def lifespan(app: FastAPI):
         checkpointer, close_fn = await create_checkpointer(
             database_url=settings.database_url,
             sqlite_db_path=sqlite_db_path or settings.langgraph_db_path,
+            database_schema=settings.database_schema,
         )
     except CheckpointerInitError as exc:
         raise RuntimeError(str(exc)) from exc
