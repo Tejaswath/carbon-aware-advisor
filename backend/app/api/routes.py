@@ -57,6 +57,8 @@ async def start_decision(
         raise HTTPException(status_code=422, detail="Select a supported grid zone.")
     if not payload.demo_scenario and not settings.enable_live_grid_data:
         raise HTTPException(status_code=503, detail="Live grid data is disabled. Choose a demo scenario.")
+    if not payload.demo_scenario and settings.live_grid_owner_id and owner_id != settings.live_grid_owner_id:
+        raise HTTPException(status_code=403, detail="Live grid data is available to the configured account.")
 
     decision_id = service.create_decision_id()
     await service.start_decision(

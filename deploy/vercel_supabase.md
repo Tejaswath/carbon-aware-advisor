@@ -22,7 +22,7 @@ Use the project-specific `vercel.json` in each root. The FastAPI entry point is 
 
 Deploy the API and check `/api/v1/health` for Postgres storage. The API waits for each decision request to reach an approval or final state. Postgres carries decision ownership and checkpoints between function invocations.
 
-Synthetic scenarios are available by default. To enable live reads after confirming the data plan covers the deployment, set `ENABLE_LIVE_GRID_DATA=true` and `ELECTRICITYMAPS_KEY` on the API. Set `NEXT_PUBLIC_ENABLE_LIVE_GRID_DATA=true` on the frontend and redeploy both projects. Template audits are used when `OPENAI_API_KEY` is absent.
+Synthetic scenarios are available by default. For live reads, set `ENABLE_LIVE_GRID_DATA=true` and `ELECTRICITYMAPS_KEY` on the API and `NEXT_PUBLIC_ENABLE_LIVE_GRID_DATA=true` on the frontend. Set `LIVE_GRID_OWNER_ID` on both projects to the same signed-in provider account ID to limit live access to that account. Redeploy both projects. Template audits are used when `OPENAI_API_KEY` is absent.
 
 ## Release checks
 

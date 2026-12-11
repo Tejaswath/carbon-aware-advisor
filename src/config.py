@@ -68,6 +68,7 @@ def _normalize_database_url(name: str) -> str:
 class Settings:
     advisor_api_secret: str
     enable_live_grid_data: bool
+    live_grid_owner_id: str
     electricitymaps_key: str
     openai_api_key: str
     electricitymaps_base_url: str
@@ -93,6 +94,7 @@ class Settings:
 settings = Settings(
     advisor_api_secret=os.getenv("ADVISOR_API_SECRET", ""),
     enable_live_grid_data=_get_bool("ENABLE_LIVE_GRID_DATA", False),
+    live_grid_owner_id=os.getenv("LIVE_GRID_OWNER_ID", "").strip(),
     electricitymaps_key=os.getenv("ELECTRICITYMAPS_KEY", ""),
     openai_api_key=os.getenv("OPENAI_API_KEY", ""),
     electricitymaps_base_url=os.getenv("ELECTRICITYMAPS_BASE_URL", "https://api.electricitymaps.com").rstrip("/"),

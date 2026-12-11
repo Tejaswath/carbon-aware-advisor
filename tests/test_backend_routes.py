@@ -148,6 +148,19 @@ def test_decisions_require_server_authentication():
     assert client.get("/api/v1/health").status_code == 200
 
 
+def test_live_grid_can_be_restricted_to_the_configured_account(monkeypatch):
+    monkeypatch.setattr(settings, "enable_live_grid_data", True)
+    monkeypatch.setattr(settings, "live_grid_owner_id", "google:owner")
+    client = _build_client()
+    url = "/api/v1/decisions/start"
+    payload = {"estimated_kwh": 500, "zone": "SE-SE1"}
+
+    assert client.post(url, json=payload).status_code == 200
+    other = _headers("github:another-account")
+    assert client.post(url, json=payload, headers=other).status_code == 403
+    assert client.post(url, json={**payload, "demo_scenario": "clean_local"}, headers=other).status_code == 200
+
+
 def test_decision_owner_can_resume_after_restart(monkeypatch, tmp_path):
     from backend.app.main import app
 
