@@ -31,7 +31,9 @@ async function forward(
 
   let body: string | undefined;
   if (start || action) {
-    if (request.headers.get("origin") !== new URL(request.url).origin) {
+    const host = request.headers.get("host");
+    const scheme = request.headers.get("x-forwarded-proto") ?? new URL(request.url).protocol.slice(0, -1);
+    if (!host || request.headers.get("origin") !== `${scheme}://${host}`) {
       return failure(403, "This action must come from the Advisor dashboard.");
     }
 
