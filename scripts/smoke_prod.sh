@@ -3,50 +3,42 @@ set -euo pipefail
 
 if [[ $# -ne 2 ]]; then
   echo "Usage: $0 <frontend_base_url> <backend_api_base_url>"
-  echo "Example: $0 https://my-app.vercel.app https://my-api.azurewebsites.net/api/v1"
   exit 1
 fi
 
+: "${ADVISOR_API_SECRET:?Set the shared API secret in your shell}"
 FRONTEND_URL="${1%/}"
 API_BASE="${2%/}"
+auth=(-H "Authorization: Bearer ${ADVISOR_API_SECRET}" -H 'X-Advisor-Owner: github:smoke-test')
+json=(-H 'Content-Type: application/json')
 
-echo "[1/4] Checking backend health..."
-HEALTH_JSON="$(curl -fsS "${API_BASE}/health")"
-echo "Health: ${HEALTH_JSON}"
-
-echo "${HEALTH_JSON}" | grep -q '"status":"ok"' || {
-  echo "Health check failed: status!=ok"
-  exit 1
+start() {
+  jq -nc --arg scenario "$1" \
+    '{estimated_kwh:500, threshold:40, zone:"SE-SE3", demo_scenario:$scenario}' |
+    curl -fsS --max-time 100 "${auth[@]}" "${json[@]}" --data-binary @- "${API_BASE}/decisions/start"
 }
 
-echo "${HEALTH_JSON}" | grep -q '"storage_mode":"postgres"' || {
-  echo "Warning: storage_mode is not postgres"
+finish() {
+  curl -fsS --max-time 100 "${auth[@]}" "${json[@]}" \
+    --data '{"manager_id":"smoke-test"}' "${API_BASE}/decisions/$1/$2"
 }
 
-echo "[2/4] Starting demo decision..."
-START_JSON="$(curl -fsS -X POST "${API_BASE}/decisions/start" \
-  -H 'Content-Type: application/json' \
-  -d '{"estimated_kwh":550,"threshold":40,"zone":"SE-SE3","demo_scenario":"clean_local"}')"
-echo "Start: ${START_JSON}"
+curl -fsS --max-time 100 "${API_BASE}/health" | jq -e '.status == "ok" and .storage_mode == "postgres"' > /dev/null
+echo "Postgres health passed"
 
-DECISION_ID="$(echo "${START_JSON}" | sed -n 's/.*"decision_id":"\([^"]*\)".*/\1/p')"
-if [[ -z "${DECISION_ID}" ]]; then
-  echo "Could not parse decision_id from start response"
-  exit 1
-fi
+start clean_local | jq -e '.status == "completed" and .execution_mode == "local"' > /dev/null
+echo "Local decision passed"
 
-echo "[3/4] Polling decision (${DECISION_ID})..."
-for i in {1..15}; do
-  POLL_JSON="$(curl -fsS "${API_BASE}/decisions/${DECISION_ID}")"
-  STATUS="$(echo "${POLL_JSON}" | sed -n 's/.*"status":"\([^"]*\)".*/\1/p')"
-  echo "Attempt ${i}: status=${STATUS}"
-  if [[ "${STATUS}" == "completed" || "${STATUS}" == "postponed" || "${STATUS}" == "awaiting_approval" ]]; then
-    break
-  fi
-  sleep 2
-done
+route_id="$(start routeable_dirty | jq -er 'select(.status == "awaiting_approval") | .decision_id')"
+finish "$route_id" route | jq -e '.status == "completed" and .execution_mode == "routed"' > /dev/null
+csv="$(curl -fsS --max-time 100 "${auth[@]}" "${API_BASE}/decisions/${route_id}/audit.csv")"
+grep -q 'decision_id,status' <<< "$csv"
+grep -q 'synthetic' <<< "$csv"
+echo "Route approval and audit passed"
 
-echo "[4/4] Checking frontend URL..."
-curl -I -fsS "${FRONTEND_URL}" | head -n 1
+postpone_id="$(start non_routeable_dirty | jq -er 'select(.status == "awaiting_approval") | .decision_id')"
+finish "$postpone_id" postpone | jq -e '.status == "postponed"' > /dev/null
+echo "Postponement passed"
 
-echo "Smoke checks finished."
+curl -fsS --max-time 20 "${FRONTEND_URL}/api/auth/providers" | jq -e 'has("google") or has("github")' > /dev/null
+echo "Frontend providers passed"

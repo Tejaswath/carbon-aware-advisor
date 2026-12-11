@@ -1,8 +1,15 @@
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from backend.app.api.routes import router
 from backend.app.models.schemas import DecisionResponse
+from src.config import settings
+
+
+@pytest.fixture(autouse=True)
+def advisor_secret(monkeypatch):
+    monkeypatch.setattr(settings, "advisor_api_secret", "test-secret")
 
 
 class StubWorkflowService:
@@ -13,22 +20,16 @@ class StubWorkflowService:
     def create_decision_id(self) -> str:
         return "decision-test"
 
-    async def start_decision(self, decision_id, estimated_kwh, threshold, zone, demo_scenario=None) -> None:
+    async def start_decision(self, decision_id, estimated_kwh, threshold, zone, demo_scenario=None, *, owner_id=None) -> None:
         self.last_start_payload = {
             "decision_id": decision_id,
             "estimated_kwh": estimated_kwh,
             "threshold": threshold,
             "zone": zone,
             "demo_scenario": demo_scenario,
+            "owner_id": owner_id,
         }
         return None
-
-    def processing_response(self, decision_id: str, primary_zone: str) -> DecisionResponse:
-        return DecisionResponse(
-            decision_id=decision_id,
-            status="processing",
-            primary_zone=primary_zone,
-        )
 
     def _base_response(self) -> DecisionResponse:
         return DecisionResponse(
@@ -55,11 +56,11 @@ class StubWorkflowService:
             forecast_available=False,
         )
 
-    async def get_decision(self, decision_id: str) -> DecisionResponse:
+    async def get_decision(self, decision_id: str, *, owner_id=None) -> DecisionResponse:
         return self._base_response()
 
     async def run_local_decision(
-        self, decision_id: str, manager_id: str, override_reason: str | None = None
+        self, decision_id: str, manager_id: str, override_reason: str | None = None, *, owner_id=None
     ) -> DecisionResponse:
         self.last_action_payload = {"decision_id": decision_id, "action": "run_local", "manager_id": manager_id, "override_reason": override_reason}
         response = self._base_response()
@@ -68,13 +69,13 @@ class StubWorkflowService:
         return response
 
     async def route_decision(
-        self, decision_id: str, manager_id: str, override_reason: str | None = None
+        self, decision_id: str, manager_id: str, override_reason: str | None = None, *, owner_id=None
     ) -> DecisionResponse:
         self.last_action_payload = {"decision_id": decision_id, "action": "route", "manager_id": manager_id, "override_reason": override_reason}
         return self._base_response()
 
     async def postpone_decision(
-        self, decision_id: str, manager_id: str, override_reason: str | None = None
+        self, decision_id: str, manager_id: str, override_reason: str | None = None, *, owner_id=None
     ) -> DecisionResponse:
         self.last_action_payload = {"decision_id": decision_id, "action": "postpone", "manager_id": manager_id, "override_reason": override_reason}
         response = self._base_response()
@@ -82,15 +83,19 @@ class StubWorkflowService:
         response.execution_mode = "postponed"
         return response
 
-    async def get_audit_csv(self, decision_id: str) -> str:
+    async def get_audit_csv(self, decision_id: str, *, owner_id=None) -> str:
         return "decision_id,status\ndecision-test,completed\n"
 
 
-def _build_client() -> TestClient:
+def _headers(owner="google:owner"):
+    return {"Authorization": "Bearer test-secret", "X-Advisor-Owner": owner}
+
+
+def _build_client(*, authenticated=True) -> TestClient:
     app = FastAPI()
     app.include_router(router)
     app.state.workflow_service = StubWorkflowService()
-    return TestClient(app)
+    return TestClient(app, headers=_headers() if authenticated else {})
 
 
 def test_new_action_endpoints_available():
@@ -131,8 +136,47 @@ def test_start_endpoint_accepts_demo_scenario():
         },
     )
     assert response.status_code == 200
-    assert response.json()["status"] == "processing"
+    assert response.json()["status"] == "completed"
     assert client.app.state.workflow_service.last_start_payload["demo_scenario"] == "routeable_dirty"
+    assert client.app.state.workflow_service.last_start_payload["owner_id"] == "google:owner"
+
+
+def test_decisions_require_server_authentication():
+    client = _build_client(authenticated=False)
+    assert client.get("/api/v1/decisions/decision-test").status_code == 401
+    assert client.get("/api/v1/decisions/decision-test/audit.csv").status_code == 401
+    assert client.get("/api/v1/health").status_code == 200
+
+
+def test_decision_owner_can_resume_after_restart(monkeypatch, tmp_path):
+    from backend.app.main import app
+
+    monkeypatch.setattr(settings, "database_url", "")
+    monkeypatch.setattr(settings, "langgraph_db_path", str(tmp_path / "decisions.db"))
+    monkeypatch.setattr(settings, "openai_api_key", "")
+
+    with TestClient(app, headers=_headers()) as client:
+        started = client.post(
+            "/api/v1/decisions/start",
+            json={"estimated_kwh": 500, "threshold": 40, "zone": "SE-SE1", "demo_scenario": "routeable_dirty"},
+        )
+        assert started.status_code == 200, started.text
+        assert started.json()["status"] == "awaiting_approval"
+        path = f"/api/v1/decisions/{started.json()['decision_id']}"
+
+    with TestClient(app, headers=_headers()) as client:
+        assert client.get(path).json()["status"] == "awaiting_approval"
+        other_account = _headers("github:another-account")
+        assert client.get(path, headers=other_account).status_code == 404
+        assert client.get(f"{path}/audit.csv", headers=other_account).status_code == 404
+        manager = {"manager_id": "operator@example.com"}
+        assert client.post(f"{path}/route", headers=other_account, json=manager).status_code == 404
+
+        approved = client.post(f"{path}/route", json=manager)
+        assert approved.status_code == 200, approved.text
+        assert approved.json()["execution_mode"] == "routed"
+        assert client.post(f"{path}/route", json=manager).json() == approved.json()
+        assert "completed" in client.get(f"{path}/audit.csv").text
 
 
 def test_action_endpoint_forwards_manager_identity_and_override_reason():

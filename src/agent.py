@@ -79,6 +79,7 @@ def _postpone_forecast_recommendation(zone: str, threshold: int) -> tuple[bool, 
 
 class AgentState(TypedDict):
     zone: str
+    owner_id: Optional[str]
     threshold: int
     estimated_kwh: float
     demo_scenario: Optional[DemoScenario]
@@ -118,10 +119,12 @@ def create_initial_state(
     threshold: int,
     estimated_kwh: float,
     demo_scenario: Optional[DemoScenario] = None,
+    owner_id: Optional[str] = None,
 ) -> AgentState:
     created_at = _now_utc_iso()
     return {
         "zone": zone,
+        "owner_id": owner_id,
         "threshold": int(threshold),
         "estimated_kwh": float(estimated_kwh),
         "demo_scenario": demo_scenario,

@@ -1,5 +1,6 @@
 from pathlib import Path
 import inspect
+import re
 from typing import Any, Awaitable, Callable
 
 
@@ -55,9 +56,11 @@ async def create_sqlite_checkpointer(db_path: str) -> tuple[Any, CloseFn]:
     return saver, _close
 
 
-async def create_postgres_checkpointer(database_url: str) -> tuple[Any, CloseFn]:
+async def create_postgres_checkpointer(database_url: str, database_schema: str) -> tuple[Any, CloseFn]:
     if not database_url:
         raise CheckpointerInitError("DATABASE_URL is required for Postgres checkpointer initialization.")
+    if not re.fullmatch(r"[a-z_][a-z0-9_]{0,62}", database_schema):
+        raise CheckpointerInitError("DATABASE_SCHEMA must be a lowercase PostgreSQL identifier.")
 
     try:
         from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
@@ -68,6 +71,7 @@ async def create_postgres_checkpointer(database_url: str) -> tuple[Any, CloseFn]
         ) from exc
 
     try:
+        from psycopg.sql import SQL, Identifier
         from psycopg.rows import dict_row
         from psycopg_pool import AsyncConnectionPool
     except ImportError as exc:
@@ -78,10 +82,17 @@ async def create_postgres_checkpointer(database_url: str) -> tuple[Any, CloseFn]
     pool: Any = None
     saver_cm: Any = None
 
+    async def configure_connection(conn: Any) -> None:
+        await conn.execute(SQL("SET search_path TO {}").format(Identifier(database_schema)))
+
     try:
         pool = AsyncConnectionPool(
             conninfo=database_url,
             kwargs={"autocommit": True, "row_factory": dict_row},
+            configure=configure_connection,
+            min_size=1,
+            max_size=4,
+            timeout=10,
             open=False,
         )
         await pool.open()
@@ -95,9 +106,24 @@ async def create_postgres_checkpointer(database_url: str) -> tuple[Any, CloseFn]
 
         setup_fn = getattr(saver, "setup", None)
         if callable(setup_fn):
-            maybe_awaitable = setup_fn()
-            if inspect.isawaitable(maybe_awaitable):
-                await maybe_awaitable
+            # Multiple function instances may initialize against the same database.
+            async with pool.connection() as conn:
+                lock_name = f"carbon-advisor-checkpointer:{database_schema}"
+                await conn.execute(
+                    "SELECT pg_advisory_lock(hashtextextended(%s, 0))", (lock_name,)
+                )
+                try:
+                    if database_schema != "public":
+                        await conn.execute(
+                            SQL("CREATE SCHEMA IF NOT EXISTS {}").format(Identifier(database_schema))
+                        )
+                    maybe_awaitable = setup_fn()
+                    if inspect.isawaitable(maybe_awaitable):
+                        await maybe_awaitable
+                finally:
+                    await conn.execute(
+                        "SELECT pg_advisory_unlock(hashtextextended(%s, 0))", (lock_name,)
+                    )
     except Exception as exc:
         if saver_cm is not None:
             try:
@@ -131,7 +157,9 @@ async def create_postgres_checkpointer(database_url: str) -> tuple[Any, CloseFn]
     return saver, _close
 
 
-async def create_checkpointer(database_url: str, sqlite_db_path: str) -> tuple[Any, CloseFn]:
+async def create_checkpointer(
+    database_url: str, sqlite_db_path: str, database_schema: str = "public"
+) -> tuple[Any, CloseFn]:
     if database_url:
-        return await create_postgres_checkpointer(database_url)
+        return await create_postgres_checkpointer(database_url, database_schema)
     return await create_sqlite_checkpointer(sqlite_db_path)

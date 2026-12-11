@@ -1,6 +1,6 @@
 "use client";
 
-import { Fragment, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
 import { signOut, useSession } from "next-auth/react";
 
 import { ThemeToggle } from "@/components/theme-toggle";
@@ -11,6 +11,7 @@ import { DecisionResponse, DecisionStatus, DemoScenario, ManagerOption, StartDec
 
 const POLL_MS = 2000;
 const TIMEOUT_MS = 90000;
+const LIVE_GRID_ENABLED = process.env.NEXT_PUBLIC_ENABLE_LIVE_GRID_DATA === "true";
 const GEOLOCATION_TIMEOUT_MS = 15000;
 const MARGINAL_OVER_THRESHOLD_FACTOR = 1.3;
 const DEFAULT_PRIMARY_ZONES = ["SE-SE1", "SE-SE2", "SE-SE3", "SE-SE4"];
@@ -311,7 +312,7 @@ export default function HomePage() {
   const [geoHint, setGeoHint] = useState<string>("");
   const [canRetryGeo, setCanRetryGeo] = useState<boolean>(false);
   const [showIntroModal, setShowIntroModal] = useState<boolean>(false);
-  const [showDemoScenarios, setShowDemoScenarios] = useState<boolean>(false);
+  const [showDemoScenarios, setShowDemoScenarios] = useState<boolean>(!LIVE_GRID_ENABLED);
   const { resolvedTheme, toggleTheme } = useThemePreference();
 
   const [decision, setDecision] = useState<DecisionResponse>(defaultDecision);
@@ -323,10 +324,20 @@ export default function HomePage() {
   const [pendingManagerAction, setPendingManagerAction] = useState<ManagerOption | null>(null);
   const [lastStartPayload, setLastStartPayload] = useState<StartDecisionRequest | null>(null);
   const [expandedTimelineDetails, setExpandedTimelineDetails] = useState<Record<string, boolean>>({});
-  const approverEmail = session?.user?.email?.trim() ?? "";
+  const ownerId = session?.user?.id;
+  const approverIdentity = session?.user?.email?.trim() || ownerId || "";
 
-  const startedAtRef = useRef<number | null>(null);
-  const shouldPoll = uiState === "processing" && Boolean(decisionId);
+  const shouldPoll = uiState === "processing" && Boolean(decisionId) && pendingManagerAction === null;
+
+  const applyDecision = useCallback((result: DecisionResponse) => {
+    setDecision(result);
+    if (result.status === "completed" || result.status === "postponed") {
+      setUiState("final");
+    } else {
+      setUiState(result.status);
+    }
+    if (result.status === "error") setError(result.error || "Decision workflow failed.");
+  }, []);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -390,44 +401,54 @@ export default function HomePage() {
   }, [decisionId]);
 
   useEffect(() => {
-    if (!shouldPoll) return;
+    if (!ownerId) return;
+    const savedId = new URLSearchParams(window.location.search).get("decision");
+    if (!savedId || !/^decision-[a-f0-9]{32}$/.test(savedId)) return;
+    const request = new AbortController();
+    setDecisionId(savedId);
+    setUiState("submitting");
+    void api.getDecision(savedId, request.signal).then((result) => {
+      if (request.signal.aborted) return;
+      setZone(result.primary_zone);
+      applyDecision(result);
+    }).catch((err) => {
+      if (request.signal.aborted) return;
+      setUiState("error");
+      setError(err instanceof Error ? err.message : "Unable to reopen the decision.");
+    });
+    return () => request.abort();
+  }, [ownerId, applyDecision]);
 
+  useEffect(() => {
+    if (!shouldPoll) return;
+    const request = new AbortController();
+    const deadline = Date.now() + TIMEOUT_MS;
+    let timer: number | undefined;
     const poll = async () => {
       try {
-        const next = await api.getDecision(decisionId);
-        setDecision(next);
-
-        if (next.status === "awaiting_approval") {
-          setUiState("awaiting_approval");
-          return;
-        }
-        if (next.status === "completed" || next.status === "postponed") {
-          setUiState("final");
-          return;
-        }
-        if (next.status === "error") {
+        const next = await api.getDecision(decisionId, request.signal);
+        if (request.signal.aborted) return;
+        applyDecision(next);
+        if (next.status !== "processing") return;
+        if (Date.now() >= deadline) {
           setUiState("error");
-          setError(next.error || "Decision workflow failed.");
+          setError("The decision is taking longer than expected. Reload this page to check it again.");
           return;
         }
-
-        if (startedAtRef.current && Date.now() - startedAtRef.current > TIMEOUT_MS) {
-          setUiState("error");
-          setError("Polling timed out after 90 seconds. Retry with the same decision ID.");
-        }
+        timer = window.setTimeout(() => void poll(), POLL_MS);
       } catch (err) {
+        if (request.signal.aborted) return;
         setUiState("error");
         setError(err instanceof Error ? err.message : "Polling failed");
       }
     };
 
     void poll();
-    const id = window.setInterval(() => {
-      void poll();
-    }, POLL_MS);
-
-    return () => window.clearInterval(id);
-  }, [decisionId, shouldPoll]);
+    return () => {
+      request.abort();
+      window.clearTimeout(timer);
+    };
+  }, [applyDecision, decisionId, shouldPoll]);
 
   const startDecision = async (payload: StartDecisionRequest) => {
     try {
@@ -439,14 +460,14 @@ export default function HomePage() {
       setShowManagerConfirmModal(false);
       setPendingManagerAction(null);
       setSelectedManagerAction(null);
+      setLastStartPayload(payload);
 
       const started = await api.startDecision(payload);
-
-      setDecision(started);
+      const location = new URL(window.location.href);
+      location.searchParams.set("decision", started.decision_id);
+      window.history.replaceState(null, "", location);
       setDecisionId(started.decision_id);
-      startedAtRef.current = Date.now();
-      setUiState("processing");
-      setLastStartPayload(payload);
+      applyDecision(started);
     } catch (err) {
       setUiState("error");
       setError(err instanceof Error ? err.message : "Unable to start decision");
@@ -469,6 +490,9 @@ export default function HomePage() {
   };
 
   const onResetDecision = () => {
+    const location = new URL(window.location.href);
+    location.searchParams.delete("decision");
+    window.history.replaceState(null, "", location);
     setDecision(defaultDecision);
     setDecisionId("");
     setUiState("idle");
@@ -479,7 +503,6 @@ export default function HomePage() {
     setShowManagerConfirmModal(false);
     setPendingManagerAction(null);
     setSelectedManagerAction(null);
-    startedAtRef.current = null;
   };
 
   const dismissIntroModal = () => {
@@ -541,12 +564,11 @@ export default function HomePage() {
 
   const submitManagerAction = async (option: ManagerOption): Promise<boolean> => {
     if (!decisionId) return false;
-    const cleanManagerId = approverEmail;
     const cleanOverrideReason = overrideReason.trim();
     const isOverride = recommendedManagerAction !== null && option !== recommendedManagerAction;
 
-    if (!cleanManagerId) {
-      setError("Signed-in account is missing an email address. Sign out and sign back in with Google.");
+    if (!ownerId) {
+      setError("Sign in again to submit a decision.");
       return false;
     }
     if (isOverride && !cleanOverrideReason) {
@@ -561,38 +583,25 @@ export default function HomePage() {
       let result: DecisionResponse;
       if (option === "run_local") {
         result = await api.runLocalDecision(decisionId, {
-          manager_id: cleanManagerId,
           override_reason: cleanOverrideReason || undefined
         });
       } else if (option === "route") {
         result = await api.routeDecision(decisionId, {
-          manager_id: cleanManagerId,
           override_reason: cleanOverrideReason || undefined
         });
       } else {
         result = await api.postponeDecision(decisionId, {
-          manager_id: cleanManagerId,
           override_reason: cleanOverrideReason || undefined
         });
       }
 
-      setDecision(result);
+      applyDecision(result);
       setOverrideReason("");
       setSelectedManagerAction(null);
       setPendingManagerAction(null);
-      if (result.status === "completed" || result.status === "postponed") {
-        setUiState("final");
-      } else if (result.status === "awaiting_approval") {
-        setUiState("awaiting_approval");
-      } else if (result.status === "error") {
-        setUiState("error");
-        setError(result.error || "Decision transition failed");
-      } else {
-        setUiState("processing");
-      }
       return true;
     } catch (err) {
-      setUiState("error");
+      setUiState("awaiting_approval");
       setError(err instanceof Error ? err.message : "Decision action failed");
       return false;
     }
@@ -762,7 +771,7 @@ export default function HomePage() {
           : null;
 
   const hasDecision = Boolean(decisionId);
-  const showLiveControls = uiState === "idle" || uiState === "submitting" || uiState === "processing";
+  const showLiveControls = LIVE_GRID_ENABLED && (uiState === "idle" || uiState === "submitting" || uiState === "processing");
   const showFinalControls = uiState === "final";
   const showErrorControls = uiState === "error";
   const showApprovalControls = uiState === "awaiting_approval";
@@ -1014,7 +1023,7 @@ export default function HomePage() {
 
           <div className="mt-5 space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <span className="text-xs font-semibold uppercase tracking-wide text-zinc-700 dark:text-zinc-300">Approver Email</span>
+              <span className="text-xs font-semibold uppercase tracking-wide text-zinc-700 dark:text-zinc-300">Approver Account</span>
               <button
                 type="button"
                 className="interactive-base focus-ring rounded-lg border border-fern/30 px-3 py-1 text-xs font-semibold uppercase tracking-wide text-fern hover:bg-fern/10"
@@ -1027,14 +1036,9 @@ export default function HomePage() {
               <input
                 className="input-surface w-full rounded-xl border px-4 py-3 text-sm text-ink shadow-sm focus-ring"
                 type="text"
-                value={approverEmail || "Signed-in email unavailable"}
+                value={approverIdentity || "Sign in to approve decisions"}
                 readOnly
               />
-              {!approverEmail && (
-                <span className="block text-xs text-red-600 dark:text-red-400">
-                  This Google account does not expose an email address. Sign out and use another account.
-                </span>
-              )}
             </label>
           </div>
 
@@ -1090,7 +1094,7 @@ export default function HomePage() {
               <div className="rounded-2xl border border-dashed border-fern/35 bg-zinc-100/80 p-4 dark:bg-zinc-900/70">
                 <p className="text-xs font-semibold uppercase tracking-wide text-fern">Demo Scenarios</p>
                 <p className="mt-1 text-xs text-fern">
-                  Deterministic scenarios for predictable policy paths when live conditions do not trigger every branch.
+                  {uiState === "submitting" ? "Waiting for the decision service…" : "Try each policy path with synthetic grid data."}
                 </p>
                 <div className="mt-3 flex flex-wrap gap-3">
                   <button

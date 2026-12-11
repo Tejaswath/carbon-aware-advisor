@@ -66,6 +66,8 @@ def _normalize_database_url(name: str) -> str:
 
 @dataclass
 class Settings:
+    advisor_api_secret: str
+    enable_live_grid_data: bool
     electricitymaps_key: str
     openai_api_key: str
     electricitymaps_base_url: str
@@ -84,10 +86,13 @@ class Settings:
     openai_model: str
     llm_audit_timeout_seconds: float
     database_url: str
+    database_schema: str
     langgraph_db_path: str
 
 
 settings = Settings(
+    advisor_api_secret=os.getenv("ADVISOR_API_SECRET", ""),
+    enable_live_grid_data=_get_bool("ENABLE_LIVE_GRID_DATA", False),
     electricitymaps_key=os.getenv("ELECTRICITYMAPS_KEY", ""),
     openai_api_key=os.getenv("OPENAI_API_KEY", ""),
     electricitymaps_base_url=os.getenv("ELECTRICITYMAPS_BASE_URL", "https://api.electricitymaps.com").rstrip("/"),
@@ -109,5 +114,6 @@ settings = Settings(
     openai_model=os.getenv("OPENAI_MODEL", "gpt-4o-mini"),
     llm_audit_timeout_seconds=_get_float("LLM_AUDIT_TIMEOUT_SECONDS", 5.0),
     database_url=_normalize_database_url("DATABASE_URL"),
+    database_schema=os.getenv("DATABASE_SCHEMA", "public"),
     langgraph_db_path=os.getenv("LANGGRAPH_DB_PATH", "./langgraph_checkpoints.db"),
 )
