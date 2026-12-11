@@ -4,7 +4,7 @@ import Google from "next-auth/providers/google";
 
 declare module "next-auth" {
   interface Session {
-    user: DefaultSession["user"] & { id?: string };
+    user: DefaultSession["user"] & { id?: string; canUseLiveGrid?: boolean };
   }
 }
 
@@ -51,6 +51,9 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
     session({ session, token }) {
       if (session.user && token.sub && /^(google|github):[A-Za-z0-9._-]{1,100}$/.test(token.sub)) {
         session.user.id = token.sub;
+        const liveOwner = process.env.LIVE_GRID_OWNER_ID?.trim();
+        session.user.canUseLiveGrid =
+          process.env.NEXT_PUBLIC_ENABLE_LIVE_GRID_DATA === "true" && (!liveOwner || token.sub === liveOwner);
       }
       return session;
     }

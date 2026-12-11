@@ -11,7 +11,6 @@ import { DecisionResponse, DecisionStatus, DemoScenario, ManagerOption, StartDec
 
 const POLL_MS = 2000;
 const TIMEOUT_MS = 90000;
-const LIVE_GRID_ENABLED = process.env.NEXT_PUBLIC_ENABLE_LIVE_GRID_DATA === "true";
 const GEOLOCATION_TIMEOUT_MS = 15000;
 const MARGINAL_OVER_THRESHOLD_FACTOR = 1.3;
 const DEFAULT_PRIMARY_ZONES = ["SE-SE1", "SE-SE2", "SE-SE3", "SE-SE4"];
@@ -312,7 +311,7 @@ export default function HomePage() {
   const [geoHint, setGeoHint] = useState<string>("");
   const [canRetryGeo, setCanRetryGeo] = useState<boolean>(false);
   const [showIntroModal, setShowIntroModal] = useState<boolean>(false);
-  const [showDemoScenarios, setShowDemoScenarios] = useState<boolean>(!LIVE_GRID_ENABLED);
+  const [showDemoScenarios, setShowDemoScenarios] = useState(false);
   const { resolvedTheme, toggleTheme } = useThemePreference();
 
   const [decision, setDecision] = useState<DecisionResponse>(defaultDecision);
@@ -325,6 +324,7 @@ export default function HomePage() {
   const [lastStartPayload, setLastStartPayload] = useState<StartDecisionRequest | null>(null);
   const [expandedTimelineDetails, setExpandedTimelineDetails] = useState<Record<string, boolean>>({});
   const ownerId = session?.user?.id;
+  const canUseLiveGrid = session?.user?.canUseLiveGrid === true;
   const approverIdentity = session?.user?.email?.trim() || ownerId || "";
 
   const shouldPoll = uiState === "processing" && Boolean(decisionId) && pendingManagerAction === null;
@@ -771,7 +771,7 @@ export default function HomePage() {
           : null;
 
   const hasDecision = Boolean(decisionId);
-  const showLiveControls = LIVE_GRID_ENABLED && (uiState === "idle" || uiState === "submitting" || uiState === "processing");
+  const showLiveControls = canUseLiveGrid && (uiState === "idle" || uiState === "submitting" || uiState === "processing");
   const showFinalControls = uiState === "final";
   const showErrorControls = uiState === "error";
   const showApprovalControls = uiState === "awaiting_approval";
@@ -1090,7 +1090,7 @@ export default function HomePage() {
               </div>
             )}
 
-            {(uiState === "idle" || uiState === "submitting") && showDemoScenarios && (
+            {(uiState === "idle" || uiState === "submitting") && (!canUseLiveGrid || showDemoScenarios) && (
               <div className="rounded-2xl border border-dashed border-fern/35 bg-zinc-100/80 p-4 dark:bg-zinc-900/70">
                 <p className="text-xs font-semibold uppercase tracking-wide text-fern">Demo Scenarios</p>
                 <p className="mt-1 text-xs text-fern">
