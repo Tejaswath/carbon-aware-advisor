@@ -9,20 +9,10 @@ carbon limit, it finds a cleaner region in the Nordics and asks a manager before
 
 ## How it works
 
-```mermaid
-flowchart TD
-  A[Read the local grid] --> B[Compare other regions]
-  B --> C{Over the<br/>carbon limit?}
-  C -- No --> L[Run it here]
-  C -- Yes --> M[[Ask a manager]]
-  M --> L
-  M --> R[Move it to a<br/>cleaner region]
-  M --> P[Postpone it]
-  L --> E[Work out the CO₂]
-  R --> E
-  P --> E
-  E --> W[Write the report]
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/Tejaswath/carbon-aware-advisor/main/docs/how-it-works-dark.webp">
+  <img src="https://raw.githubusercontent.com/Tejaswath/carbon-aware-advisor/main/docs/how-it-works-light.webp" width="820" alt="The agent’s steps: read the local grid, compare other regions, apply the limit. Within the limit the job runs here. Over it, a manager is asked to run it here, move it or postpone it. Then the agent works out the CO₂ and writes the report. In the example Stockholm is at 75 g of CO₂ per kWh, the limit is 40 g and Luleå is at 25 g, so the agent asks to move the job there.">
+</picture>
 
 1. **Read the grid.** How many grams of CO₂ each kWh causes in your region right now.
 2. **Compare regions.** Look for the cleanest one that is within the limit: four areas in Sweden, one in Norway, and Finland.
