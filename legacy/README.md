@@ -1,9 +1,4 @@
-# Legacy Gradio Prototype
+# First prototype
 
-`gradio_app.py` is the pre-pivot prototype UI and is kept only for historical reference.
-
-Current production/demo path:
-- Backend: `backend/app/main.py` (FastAPI + LangGraph)
-- Frontend: `frontend/app/page.tsx` (Next.js routing-first console)
-
-The legacy file is intentionally isolated to prevent confusion during code review.
+`gradio_app.py` was the first version of the interface. It is kept for reference and isn't used.
+The current app is the FastAPI service in `backend/` and the Next.js site in `frontend/`.

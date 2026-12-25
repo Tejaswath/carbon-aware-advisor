@@ -1,6 +1,6 @@
-# Production Scaling Narrative
+# Architecture
 
-This document describes how the current Carbon-Aware Compute Advisor architecture works in production today, where the current limits are, and the planned upgrade path.
+How the Carbon-Aware Compute Advisor works today, where its limits are, and what would change at a larger scale.
 
 ## 1) Current Runtime Architecture
 
@@ -46,7 +46,7 @@ Rationale:
 4. Emissions estimates are location-based and point-in-time.
 5. Each signed-in account can act on its own decisions. Delegated manager roles are deferred.
 
-These are acceptable tradeoffs for interview demo scope and reliability.
+These limits are fine at the current size. The next sections say what would replace them.
 
 ## 3) Concurrency Upgrade Path
 
@@ -126,12 +126,3 @@ Next observability steps (deferred):
 1. Structured logs with `decision_id` correlation.
 2. Metrics counters for success/error/approval paths.
 3. Alerting thresholds for dependency failures and workflow errors.
-
-## 8) Why this scope is intentional
-
-This project is optimized for interview-readiness:
-1. Demonstrates real orchestration and HITL governance.
-2. Uses production-grade persistence and deployment primitives.
-3. Documents scaling and reliability evolution clearly.
-
-It does not over-implement enterprise features that are not required to prove system design capability in portfolio review.

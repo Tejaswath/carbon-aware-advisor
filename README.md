@@ -1,62 +1,85 @@
 # Carbon-Aware Compute Advisor
 
-> Evaluate where to run a compute workload using grid carbon intensity, a policy threshold, and human approval.
+An agent that chooses where a heavy computing job should run. If the local power grid is over its
+carbon limit, it finds a cleaner region in the Nordics and asks a manager before moving the job.
 
-**Live app →** [carbon-aware-advisor.vercel.app](https://carbon-aware-advisor.vercel.app)
+**[Try the steps](https://tejaswath.github.io/#carbon)** (no sign-in) · **[Open the app](https://carbon-aware-advisor.vercel.app)** (Google or GitHub sign-in) · [Run it](#run-it)
 
----
+[![Tests](https://github.com/Tejaswath/carbon-aware-advisor/actions/workflows/ci.yml/badge.svg)](https://github.com/Tejaswath/carbon-aware-advisor/actions/workflows/ci.yml)
 
-### What This Project Does
+## How it works
 
-- Evaluates clearly labeled synthetic scenarios and can use live Nordic grid intensity from [Electricity Maps](https://www.electricitymaps.com/) when enabled.
-- Evaluates whether to run locally, route to a cleaner zone, or require manager approval.
-- Simulates the workload decision and records policy, estimated emissions, approvals, and a CSV audit.
-
-### Why It Matters
-
-Teams can reduce Scope 2 emissions from compute jobs without losing governance controls.
-
-### How It Works
-
-1. User enters workload energy (kWh), threshold, and primary zone.
-2. Backend fetches primary and candidate zone intensities.
-3. Policy decides: `run_now_local` · `route_to_clean_region` · `require_manager_decision`
-4. If approval is needed, the workflow pauses until manager action, then resumes and finalizes audit output.
-
-### Stack
-
-- **Frontend:** Next.js · TypeScript · Tailwind · Auth.js (Google / GitHub sign-in)
-- **Backend:** FastAPI · LangGraph · Python
-- **Data:** Electricity Maps API · PostgreSQL (prod) · SQLite (local fallback)
-- **Deploy:** Vercel (Next.js and FastAPI) · Supabase Postgres. See [deployment setup](deploy/vercel_supabase.md).
-
-### Quick Local Run
-
-```bash
-# Run from this repository's root. Copy .env.example to .env first.
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt
-uvicorn backend.app.main:app --reload --port 8000
-
-# In a new terminal, copy frontend/.env.example to frontend/.env.local.
-cd frontend
-npm ci
-npm run dev
+```mermaid
+flowchart TD
+  A[Read the local grid] --> B[Compare other regions]
+  B --> C{Over the<br/>carbon limit?}
+  C -- No --> L[Run it here]
+  C -- Yes --> M[[Ask a manager]]
+  M --> L
+  M --> R[Move it to a<br/>cleaner region]
+  M --> P[Postpone it]
+  L --> E[Work out the CO₂]
+  R --> E
+  P --> E
+  E --> W[Write the report]
 ```
 
-Use the same nonempty `ADVISOR_API_SECRET` in both local env files. Configure a Google or GitHub OAuth app with a localhost callback and open `http://localhost:3000`. Keep `DATABASE_URL` empty to use SQLite.
+1. **Read the grid.** How many grams of CO₂ each kWh causes in your region right now.
+2. **Compare regions.** Look for the cleanest one that is within the limit: four areas in Sweden, one in Norway, and Finland.
+3. **Apply the limit.** Within the limit, the job runs at home. Over it, the agent stops and waits.
+4. **Ask a manager.** Move the job, run it at home anyway, or postpone it. Moving is only offered when a cleaner region was found.
+5. **Report.** Estimated CO₂, who decided what and when, and a CSV to download.
 
-### Demo Scenarios
+A decision that waits for a manager is saved in the database, so it survives a restart.
 
-- **Grid Clean** → local execution completes directly
-- **Route Available** → approval, then routed execution with savings
-- **Needs Approval** → postpone or override path
+## Good to know
 
-Demo scenarios use synthetic intensity profiles to provide predictable policy paths when live conditions do not trigger every branch.
+- By default the grid numbers come from made-up scenarios, so every path can be tried. Live numbers from
+  [Electricity Maps](https://www.electricitymaps.com/) can be switched on for one account.
+- It doesn't start real jobs. It records the decision and what it would have saved.
+- CO₂ is an estimate: energy times the grid's intensity at that moment (location-based accounting).
+- With an OpenAI key, a model writes the short explanation in the report. Without one, it uses a template.
 
-### Notes
+## Built with
 
-- Accounting shown is location-based.
-- Point-in-time intensity is used for estimates; real emissions vary with job duration.
-- Carbon intensity data sourced from [Electricity Maps](https://www.electricitymaps.com/).
+| Part | Tools |
+| --- | --- |
+| Agent | Python, LangGraph |
+| API | FastAPI |
+| Web app | Next.js, TypeScript, Tailwind CSS, Auth.js |
+| Data | PostgreSQL on Supabase, or SQLite on your own computer |
+| Hosting | Vercel |
+
+## Run it
+
+You need Python 3.12 and Node 24.
+
+```bash
+# API, from the root of the repo
+cp .env.example .env
+python -m venv .venv
+source .venv/bin/activate        # Windows: .venv\Scripts\activate
+pip install -r requirements.txt
+uvicorn backend.app.main:app --reload --port 8000
+```
+
+```bash
+# Web app, in a second terminal
+cd frontend
+cp .env.example .env.local
+npm ci
+npm run dev                      # http://localhost:3000
+```
+
+Put the same `ADVISOR_API_SECRET` in both env files, and add a Google or GitHub OAuth app for the
+sign-in. Leave `DATABASE_URL` empty to use SQLite.
+
+## Tests
+
+```bash
+python -m pytest -q              # 45 tests: agent, policy, API, sensor and report
+```
+
+## More
+
+[Architecture](ARCHITECTURE.md) · [Deploying to Vercel and Supabase](deploy/vercel_supabase.md)
